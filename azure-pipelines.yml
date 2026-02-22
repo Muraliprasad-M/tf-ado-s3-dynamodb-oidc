@@ -1,0 +1,72 @@
+
+trigger: none
+
+variables:
+  AWS_REGION: 'eu-west-2'
+  TF_BACKEND_BUCKET: 'st-network-prod-euw2-tfstate-murali-test'
+  TF_LOCK_TABLE: 'terraform-locks'
+  TF_STATE_KEY: 'infra/prod/terraform.tfstate'
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+stages:
+- stage: plan
+  displayName: "Terraform plan"
+  jobs:
+  - job: plan_job
+    displayName: "Init & Plan"
+    steps:
+    - task: TerraformInstaller@1
+      displayName: "Install Terraform 1.14.x"
+      inputs:
+        terraformVersion: '1.14.5'
+
+    - task: AWSShellScript@1
+      displayName: "Terraform init & plan (AWS OIDC creds)"
+      inputs:
+        awsCredentials: 'test'
+        regionName: '$(AWS_REGION)'
+        scriptType: 'inline'
+        inlineScript: |
+          set -euo pipefail
+
+          echo "Terraform version:"
+          terraform version
+
+          cd infra
+
+          terraform init -upgrade             -backend-config="bucket=$(TF_BACKEND_BUCKET)"             -backend-config="key=$(TF_STATE_KEY)"             -backend-config="region=$(AWS_REGION)"             -backend-config="dynamodb_table=$(TF_LOCK_TABLE)"             -backend-config="encrypt=true"
+
+          terraform validate
+          terraform plan -out=tfplan
+
+    - publish: infra/tfplan
+      artifact: tfplan
+
+- stage: apply
+  displayName: "Terraform apply"
+  dependsOn: plan
+  condition: succeeded()
+  jobs:
+  - job: apply_job
+    displayName: "Apply"
+    steps:
+    - task: TerraformInstaller@1
+      displayName: "Install Terraform 1.14.x"
+      inputs:
+        terraformVersion: '1.14.5'
+
+    - download: current
+      artifact: tfplan
+
+    - task: AWSShellScript@1
+      displayName: "Terraform apply (AWS OIDC creds)"
+      inputs:
+        awsCredentials: 'test'
+        regionName: '$(AWS_REGION)'
+        scriptType: 'inline'
+        inlineScript: |
+          set -euo pipefail
+          cd infra
+          terraform apply -auto-approve tfplan
